@@ -6,7 +6,6 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
-import android.widget.ImageView
 
 /** Reference grid drawn exactly over the displayed image. level: 0 = off, 1 = 3x3, 2 = 4x4 */
 class GridOverlay @JvmOverloads constructor(
@@ -14,7 +13,8 @@ class GridOverlay @JvmOverloads constructor(
     attrs: AttributeSet? = null
 ) : View(context, attrs) {
 
-    var target: ImageView? = null
+    /** Returns the rectangle (in this view's coordinates) where the image is drawn. */
+    var rectProvider: (() -> RectF)? = null
     var level = 0
 
     private val dp = resources.displayMetrics.density
@@ -31,10 +31,8 @@ class GridOverlay @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         if (level == 0) return
-        val t = target ?: return
-        val d = t.drawable ?: return
-        val r = RectF(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
-        t.imageMatrix.mapRect(r)
+        val r = rectProvider?.invoke() ?: return
+        if (r.width() <= 0f || r.height() <= 0f) return
         val n = if (level == 1) 3 else 4
         for (i in 1 until n) {
             val x = r.left + r.width() * i / n

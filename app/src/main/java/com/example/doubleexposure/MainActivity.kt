@@ -12,15 +12,16 @@ import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.media.ExifInterface
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Size
 import android.view.MotionEvent
 import android.view.View
-import android.widget.ImageView
 import android.widget.RadioGroup
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
@@ -95,7 +96,7 @@ class MainActivity : AppCompatActivity() {
         const val MAX_SIDE = 4096       // longest side of the saved photo (about 12-16 MP, memory safe)
     }
 
-    private lateinit var view: ImageView
+    private lateinit var glView: LiveGlView
     private lateinit var grid: GridOverlay
     private lateinit var tabDouble: TextView
     private lateinit var tabColor: TextView
@@ -109,13 +110,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var blendGroup: RadioGroup
 
     @Volatile private var params = Params()
+        set(v) {
+            field = v
+            if (::glView.isInitialized) {
+                glView.params = v
+                glView.requestRender()
+            }
+        }
     @Volatile private var still: Still? = null
-    @Volatile private var pickSrc: Bitmap? = null
+    @Volatile private var pendingPick: FloatArray? = null
     @Volatile private var busy = false
-
-    private var liveBuf: Bitmap? = null
-    private val outBufs = arrayOfNulls<Bitmap>(2)
-    private var outIdx = 0
+    private var busySince = 0L
+    private var lastBack = 0L
 
     private var lens = CameraSelector.LENS_FACING_BACK
     private var imageCapture: ImageCapture? = null
@@ -155,9 +161,9 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        view = findViewById(R.id.view)
+        glView = findViewById(R.id.view)
         grid = findViewById(R.id.grid)
-        grid.target = view
+        grid.rectProvider = { glView.imageRect() }
         tabDouble = findViewById(R.id.tabDouble)
         tabColor = findViewById(R.id.tabColor)
         chipText = findViewById(R.id.chipText)
@@ -185,7 +191,9 @@ class MainActivity : AppCompatActivity() {
         }
         btnClear.setOnClickListener {
             still = null
+            glView.setStill(null)
             btnClear.visibility = View.INVISIBLE
+            grid.invalidate()
             toast("Base removed")
         }
 
@@ -235,7 +243,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Tap (or drag) on the image to pick the color under the finger
-        view.setOnTouchListener { _, e ->
+        glView.setOnTouchListener { _, e ->
             if (e.action == MotionEvent.ACTION_DOWN || e.action == MotionEvent.ACTION_MOVE) {
                 pickAt(e.x, e.y)
             }
@@ -245,9 +253,36 @@ class MainActivity : AppCompatActivity() {
         syncUi()
         setMode(Mode.DOUBLE)
 
+        // press back twice to exit (first press closes the settings panel if it is open)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (panel.visibility == View.VISIBLE) {
+                    panel.visibility = View.GONE
+                    return
+                }
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastBack < 2000) {
+                    finish()
+                } else {
+                    lastBack = now
+                    toast("Press back again to exit")
+                }
+            }
+        })
+
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
             startCamera()
         else askCam.launch(Manifest.permission.CAMERA)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        glView.onResume()
+    }
+
+    override fun onPause() {
+        glView.onPause()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -311,32 +346,80 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
-    /** Pick the color under the finger (averaged over a small patch so noise doesn't matter). */
+    /** Tap/drag on the image: pick the color under the finger. */
     private fun pickAt(x: Float, y: Float) {
-        val src = pickSrc ?: return
-        val inv = Matrix()
-        if (!view.imageMatrix.invert(inv)) return
-        val pt = floatArrayOf(x, y)
-        inv.mapPoints(pt)
-        val cx = pt[0].toInt()
-        val cy = pt[1].toInt()
-        if (cx < 0 || cy < 0 || cx >= src.width || cy >= src.height) return
+        val r = glView.imageRect()
+        if (r.width() <= 0f || r.height() <= 0f) return
+        val u = (x - r.left) / r.width()
+        val v = (y - r.top) / r.height()
+        if (u < 0f || v < 0f || u > 1f || v > 1f) return
 
-        var r = 0
-        var g = 0
-        var b = 0
+        val st = still
+        val pr = params
+        if (pr.mode == Mode.DOUBLE && st != null && !pr.liveIsBase) {
+            // the base is the still image: read it directly
+            val bmp = st.prev
+            val cx = (u * bmp.width).toInt().coerceIn(0, bmp.width - 1)
+            val cy = (v * bmp.height).toInt().coerceIn(0, bmp.height - 1)
+            var rs = 0
+            var gs = 0
+            var bs = 0
+            var n = 0
+            for (dy in -3..3) {
+                for (dx in -3..3) {
+                    val c = bmp.getPixel((cx + dx).coerceIn(0, bmp.width - 1), (cy + dy).coerceIn(0, bmp.height - 1))
+                    rs += Color.red(c); gs += Color.green(c); bs += Color.blue(c); n++
+                }
+            }
+            params = params.copy(key = Color.rgb(rs / n, gs / n, bs / n))
+            updateChip()
+        } else {
+            // the base is the live camera: the next camera frame answers
+            pendingPick = floatArrayOf(u, v)
+        }
+    }
+
+    /** Called from the camera thread with the raw frame when a live pick is pending. */
+    private fun handlePick(buf: java.nio.ByteBuffer, w: Int, h: Int, rowStride: Int, rot: Int, mirror: Boolean) {
+        val pk = pendingPick ?: return
+        pendingPick = null
+        val st = still
+        val la = if (rot % 180 == 0) w.toFloat() / h else h.toFloat() / w
+        val da = if (st != null) st.prev.width.toFloat() / st.prev.height else la
+        val c = Geo.crop(la, da)
+        val a = Geo.affine(rot, mirror, c[0], c[1])
+        val bx = a[0] * pk[0] + a[1] * pk[1] + a[2]
+        val by = a[3] * pk[0] + a[4] * pk[1] + a[5]
+        val cx = (bx * w).toInt().coerceIn(0, w - 1)
+        val cy = (by * h).toInt().coerceIn(0, h - 1)
+
+        var rs = 0
+        var gs = 0
+        var bs = 0
         var n = 0
         for (dy in -3..3) {
             for (dx in -3..3) {
-                val px = (cx + dx).coerceIn(0, src.width - 1)
-                val py = (cy + dy).coerceIn(0, src.height - 1)
-                val c = src.getPixel(px, py)
-                r += Color.red(c); g += Color.green(c); b += Color.blue(c); n++
+                val px = (cx + dx).coerceIn(0, w - 1)
+                val py = (cy + dy).coerceIn(0, h - 1)
+                val i = py * rowStride + px * 4
+                rs += buf.get(i).toInt() and 255
+                gs += buf.get(i + 1).toInt() and 255
+                bs += buf.get(i + 2).toInt() and 255
+                n++
             }
         }
-        val color = Color.rgb(r / n, g / n, b / n)
-        params = if (params.mode == Mode.DOUBLE) params.copy(key = color) else params.copy(pick = color)
+        val color = Color.rgb(rs / n, gs / n, bs / n)
+        val cur = params
+        params = if (cur.mode == Mode.DOUBLE) cur.copy(key = color) else cur.copy(pick = color)
         updateChip()
+    }
+
+    private fun tryBegin(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (busy && now - busySince < 20000) return false
+        busy = true
+        busySince = now
+        return true
     }
 
     // ------------------------------------------------------------------ camera
@@ -395,39 +478,19 @@ class MainActivity : AppCompatActivity() {
             .build()
     }
 
+    /** Camera frame -> GPU. No per-pixel work happens on the CPU here. */
     private fun onFrame(proxy: ImageProxy) {
         try {
-            val pr = params
-            val st = still
-            val raw = proxy.toBitmap()
+            val plane = proxy.planes[0]
+            val buf = plane.buffer
+            val w = proxy.width
+            val h = proxy.height
+            val rowStride = plane.rowStride
             val rot = proxy.imageInfo.rotationDegrees
             val mirror = lens == CameraSelector.LENS_FACING_FRONT
-            val rw = if (rot % 180 == 0) raw.width else raw.height
-            val rh = if (rot % 180 == 0) raw.height else raw.width
-            val w = st?.prev?.width ?: rw
-            val h = st?.prev?.height ?: rh
-
-            var lb = liveBuf
-            if (lb == null || lb.width != w || lb.height != h) {
-                lb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                liveBuf = lb
-            }
-            orientInto(raw, rot, mirror, lb)
-            raw.recycle()
-
-            outIdx = 1 - outIdx
-            var ob = outBufs[outIdx]
-            if (ob == null || ob.width != w || ob.height != h) {
-                ob = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                outBufs[outIdx] = ob
-            }
-            process(lb, st?.prev, pr, ob)
-
-            pickSrc = if (pr.mode == Mode.DOUBLE && st != null && !pr.liveIsBase) st.prev else lb
-            runOnUiThread {
-                view.setImageBitmap(ob)
-                if (grid.level > 0) grid.invalidate()
-            }
+            buf.rewind()
+            handlePick(buf, w, h, rowStride, rot, mirror)
+            glView.submitFrame(buf, w, h, rowStride, rot, mirror)
         } catch (_: Throwable) {
         } finally {
             proxy.close()
@@ -466,8 +529,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Snap: take a photo with the current camera and use it as the base image. */
     private fun snap() {
-        if (busy) return
-        busy = true
+        if (!tryBegin()) return
         toast("Capturing base…")
         capture { bytes, rot, mirror ->
             try {
@@ -490,8 +552,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Shutter: take a max-quality photo and save the blended result. */
     private fun save() {
-        if (busy) return
-        busy = true
+        if (!tryBegin()) return
         toast("Capturing…")
         val pr = params
         val st = still
@@ -558,7 +619,11 @@ class MainActivity : AppCompatActivity() {
             bmp, max(1, (bmp.width * s).roundToInt()), max(1, (bmp.height * s).roundToInt()), true
         ) else bmp
         still = Still(bmp, prev)
-        runOnUiThread { btnClear.visibility = View.VISIBLE }
+        glView.setStill(prev)
+        runOnUiThread {
+            btnClear.visibility = View.VISIBLE
+            grid.invalidate()
+        }
     }
 
     // ------------------------------------------------------------------ decoding / orientation
