@@ -51,27 +51,35 @@
 
         <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
 
-        <TextView
+        <ImageView
+            android:id="@+id/btnPhotos"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/circle_btn"
+            android:contentDescription="My photos"
+            android:padding="11dp"
+            android:src="@drawable/ic_photos" />
+
+        <ImageView
             android:id="@+id/btnGrid"
             android:layout_width="44dp"
             android:layout_height="44dp"
             android:layout_marginEnd="8dp"
             android:alpha="0.55"
             android:background="@drawable/circle_btn"
-            android:gravity="center"
-            android:text="▦"
-            android:textColor="#FFFFFF"
-            android:textSize="20sp" />
+            android:contentDescription="Grid"
+            android:padding="11dp"
+            android:src="@drawable/ic_grid" />
 
-        <TextView
+        <ImageView
             android:id="@+id/btnSettings"
             android:layout_width="44dp"
             android:layout_height="44dp"
             android:background="@drawable/circle_btn"
-            android:gravity="center"
-            android:text="⚙"
-            android:textColor="#FFFFFF"
-            android:textSize="20sp" />
+            android:contentDescription="Settings"
+            android:padding="11dp"
+            android:src="@drawable/ic_tune" />
     </LinearLayout>
 
     <!-- picked color chip (shows what the tap selected) -->
@@ -171,7 +179,7 @@
                 android:orientation="vertical"
                 android:visibility="gone">
 
-                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Tap the image on the color you want to keep. Everything else is dimmed (or replaced by your base image)." />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Tap the image on the color you want to keep. Everything else turns gray (or shows your base image)." />
 
                 <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Color range (lower = only that exact shade)" />
                 <SeekBar android:id="@+id/seekHue" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" android:progress="15" />
@@ -202,29 +210,27 @@
         android:paddingBottom="28dp"
         android:paddingTop="12dp">
 
-        <TextView
+        <ImageView
             android:id="@+id/btnGallery"
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:layout_marginStart="8dp"
             android:layout_marginEnd="8dp"
             android:background="@drawable/circle_btn"
-            android:gravity="center"
-            android:text="🖼"
-            android:textColor="#FFFFFF"
-            android:textSize="20sp" />
+            android:contentDescription="Import base image"
+            android:padding="12dp"
+            android:src="@drawable/ic_import" />
 
-        <TextView
+        <ImageView
             android:id="@+id/btnSnap"
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:layout_marginStart="8dp"
             android:layout_marginEnd="8dp"
             android:background="@drawable/circle_btn"
-            android:gravity="center"
-            android:text="📷"
-            android:textColor="#FFFFFF"
-            android:textSize="20sp" />
+            android:contentDescription="Capture base photo"
+            android:padding="12dp"
+            android:src="@drawable/ic_camera" />
         <View
             android:id="@+id/shutter"
             android:layout_width="76dp"
@@ -233,29 +239,27 @@
             android:layout_marginEnd="6dp"
             android:background="@drawable/shutter" />
 
-        <TextView
+        <ImageView
             android:id="@+id/btnFlip"
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:layout_marginStart="8dp"
             android:layout_marginEnd="8dp"
             android:background="@drawable/circle_btn"
-            android:gravity="center"
-            android:text="🔄"
-            android:textColor="#FFFFFF"
-            android:textSize="20sp" />
+            android:contentDescription="Switch camera"
+            android:padding="12dp"
+            android:src="@drawable/ic_flip" />
 
-        <TextView
+        <ImageView
             android:id="@+id/btnClear"
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:layout_marginStart="8dp"
             android:layout_marginEnd="8dp"
             android:background="@drawable/circle_btn"
-            android:gravity="center"
-            android:text="✕"
-            android:textColor="#FFFFFF"
-            android:textSize="20sp"
+            android:contentDescription="Remove base image"
+            android:padding="12dp"
+            android:src="@drawable/ic_close"
             android:visibility="invisible" />
     </LinearLayout>
 </FrameLayout>

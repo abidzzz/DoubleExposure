@@ -7,7 +7,7 @@ import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
 
-/** Reference grid drawn exactly over the displayed image. level: 0 = off, 1 = 3x3, 2 = 4x4 */
+/** Reference grid drawn exactly over the displayed image. level: 0 = off, 1 = 3x3, 2 = golden ratio */
 class GridOverlay @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
@@ -33,10 +33,10 @@ class GridOverlay @JvmOverloads constructor(
         if (level == 0) return
         val r = rectProvider?.invoke() ?: return
         if (r.width() <= 0f || r.height() <= 0f) return
-        val n = if (level == 1) 3 else 4
-        for (i in 1 until n) {
-            val x = r.left + r.width() * i / n
-            val y = r.top + r.height() * i / n
+        val t = if (level == 1) floatArrayOf(1f / 3, 2f / 3) else floatArrayOf(0.382f, 0.618f)
+        for (f in t) {
+            val x = r.left + r.width() * f
+            val y = r.top + r.height() * f
             canvas.drawLine(x, r.top, x, r.bottom, shadow)
             canvas.drawLine(r.left, y, r.right, y, shadow)
             canvas.drawLine(x, r.top, x, r.bottom, line)

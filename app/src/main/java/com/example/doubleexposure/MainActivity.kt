@@ -2,6 +2,7 @@ package com.example.doubleexposure
 
 import android.Manifest
 import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -14,6 +15,7 @@ import android.media.ExifInterface
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.Log
 import android.util.Size
 import android.view.MotionEvent
 import android.view.View
@@ -201,7 +203,10 @@ class MainActivity : AppCompatActivity() {
             grid.level = (grid.level + 1) % 3
             btnGrid.alpha = if (grid.level == 0) 0.55f else 1f
             grid.invalidate()
-            toast(arrayOf("Grid off", "Grid 3×3", "Grid 4×4")[grid.level])
+            toast(arrayOf("Grid off", "Grid 3×3", "Golden ratio")[grid.level])
+        }
+        findViewById<View>(R.id.btnPhotos).setOnClickListener {
+            startActivity(Intent(this, GalleryActivity::class.java))
         }
         findViewById<View>(R.id.btnSettings).setOnClickListener {
             panel.visibility = if (panel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
@@ -491,7 +496,8 @@ class MainActivity : AppCompatActivity() {
             buf.rewind()
             handlePick(buf, w, h, rowStride, rot, mirror)
             glView.submitFrame(buf, w, h, rowStride, rot, mirror)
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            Log.e("MainActivity", "frame failed", e)
         } finally {
             proxy.close()
         }
@@ -603,6 +609,7 @@ class MainActivity : AppCompatActivity() {
             put(MediaStore.Images.Media.DISPLAY_NAME, "DX_${System.currentTimeMillis()}.jpg")
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
             put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/DoubleExposure")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
         }
         val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
         if (uri == null) {
@@ -610,6 +617,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
         contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.JPEG, 97, it) }
+        // visible in the gallery only once fully written
+        contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
         toast("Saved ${bmp.width}×${bmp.height} to Pictures/DoubleExposure")
     }
 
