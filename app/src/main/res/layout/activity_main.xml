@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="#111111">
+
+    <ImageView
+        android:id="@+id/view"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="3"
+        android:background="#000000"
+        android:scaleType="fitCenter" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="2">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="8dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <Button android:id="@+id/btnGallery" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Gallery" />
+                <Button android:id="@+id/btnSnap" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Snap" />
+                <Button android:id="@+id/btnFlip" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Flip" />
+                <Button android:id="@+id/btnSwap" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Swap" />
+            </LinearLayout>
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#CCCCCC" android:text="Color to key (tap image in Pick mode)" />
+            <RadioGroup
+                android:id="@+id/keyGroup"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <RadioButton android:id="@+id/keyWhite" android:layout_width="wrap_content" android:layout_height="wrap_content" android:checked="true" android:textColor="#FFFFFF" android:text="White" />
+                <RadioButton android:id="@+id/keyBlack" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:text="Black" />
+                <RadioButton android:id="@+id/keyPick" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:text="Pick" />
+            </RadioGroup>
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#CCCCCC" android:text="Tolerance" />
+            <SeekBar android:id="@+id/seekTol" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" android:progress="25" />
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#CCCCCC" android:text="Edge softness" />
+            <SeekBar android:id="@+id/seekSoft" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" android:progress="15" />
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#CCCCCC" android:text="Overlay opacity" />
+            <SeekBar android:id="@+id/seekOpacity" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" android:progress="100" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/swInvert"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="#FFFFFF"
+                android:text="Fill the keyed color instead of the rest" />
+
+            <Spinner android:id="@+id/spBlend" android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+            <Button android:id="@+id/btnSave" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Capture &amp; Save" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>
