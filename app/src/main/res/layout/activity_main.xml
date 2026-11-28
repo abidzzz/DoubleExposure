@@ -1,69 +1,262 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:background="#111111">
+    android:background="#000000">
 
     <ImageView
         android:id="@+id/view"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="3"
-        android:background="#000000"
+        android:layout_height="match_parent"
         android:scaleType="fitCenter" />
 
-    <ScrollView
+    <com.example.doubleexposure.GridOverlay
+        android:id="@+id/grid"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="2">
+        android:layout_height="match_parent" />
+
+    <!-- top bar: mode switch, grid, settings -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="12dp">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/seg_bg"
+            android:orientation="horizontal"
+            android:padding="4dp">
+            <TextView
+                android:id="@+id/tabDouble"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:gravity="center"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:text="Double"
+                android:textSize="14sp" />
+            <TextView
+                android:id="@+id/tabColor"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:gravity="center"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:text="Color"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/btnGrid"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginEnd="8dp"
+            android:alpha="0.55"
+            android:background="@drawable/circle_btn"
+            android:gravity="center"
+            android:text="▦"
+            android:textColor="#FFFFFF"
+            android:textSize="20sp" />
+
+        <TextView
+            android:id="@+id/btnSettings"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/circle_btn"
+            android:gravity="center"
+            android:text="⚙"
+            android:textColor="#FFFFFF"
+            android:textSize="20sp" />
+    </LinearLayout>
+
+    <!-- picked color chip (shows what the tap selected) -->
+    <LinearLayout
+        android:id="@+id/chip"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="68dp"
+        android:background="@drawable/chip_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="10dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="14dp"
+        android:paddingBottom="6dp">
+        <View
+            android:id="@+id/swatch"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:background="@drawable/swatch_bg" />
+        <TextView
+            android:id="@+id/chipText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- settings panel (hidden until the gear is tapped) -->
+    <ScrollView
+        android:id="@+id/panel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="12dp"
+        android:layout_marginBottom="124dp"
+        android:background="@drawable/panel_bg"
+        android:visibility="gone">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="8dp">
+            android:padding="14dp">
 
+            <!-- DOUBLE EXPOSURE controls -->
             <LinearLayout
+                android:id="@+id/groupDouble"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal">
-                <Button android:id="@+id/btnGallery" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Gallery" />
-                <Button android:id="@+id/btnSnap" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Snap" />
-                <Button android:id="@+id/btnFlip" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Flip" />
-                <Button android:id="@+id/btnSwap" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Swap" />
+                android:orientation="vertical">
+
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Key color (or just tap the image)" />
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                    <Button android:id="@+id/btnWhite" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="White" />
+                    <Button android:id="@+id/btnBlack" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Black" />
+                    <Button android:id="@+id/btnSwap" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Swap" />
+                </LinearLayout>
+
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Tolerance" />
+                <SeekBar android:id="@+id/seekTol" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" android:progress="25" />
+
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Edge softness" />
+                <SeekBar android:id="@+id/seekSoft" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" android:progress="15" />
+
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Overlay opacity" />
+                <SeekBar android:id="@+id/seekOpacity" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" android:progress="100" />
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/swInvert"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:text="Fill the keyed color instead of the rest" />
+
+                <RadioGroup
+                    android:id="@+id/blendGroup"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+                    <RadioButton android:id="@+id/blendNormal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:checked="true" android:textColor="#FFFFFF" android:text="Normal" />
+                    <RadioButton android:id="@+id/blendScreen" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:text="Screen" />
+                    <RadioButton android:id="@+id/blendMultiply" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:text="Multiply" />
+                </RadioGroup>
             </LinearLayout>
 
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#CCCCCC" android:text="Color to key (tap image in Pick mode)" />
-            <RadioGroup
-                android:id="@+id/keyGroup"
+            <!-- COLOR PICK controls -->
+            <LinearLayout
+                android:id="@+id/groupColor"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal">
-                <RadioButton android:id="@+id/keyWhite" android:layout_width="wrap_content" android:layout_height="wrap_content" android:checked="true" android:textColor="#FFFFFF" android:text="White" />
-                <RadioButton android:id="@+id/keyBlack" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:text="Black" />
-                <RadioButton android:id="@+id/keyPick" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:text="Pick" />
-            </RadioGroup>
+                android:orientation="vertical"
+                android:visibility="gone">
 
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#CCCCCC" android:text="Tolerance" />
-            <SeekBar android:id="@+id/seekTol" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" android:progress="25" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Tap the image on the color you want to keep. Everything else is dimmed (or replaced by your base image)." />
 
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#CCCCCC" android:text="Edge softness" />
-            <SeekBar android:id="@+id/seekSoft" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" android:progress="15" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Color range (lower = only that exact shade)" />
+                <SeekBar android:id="@+id/seekHue" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" android:progress="15" />
 
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#CCCCCC" android:text="Overlay opacity" />
-            <SeekBar android:id="@+id/seekOpacity" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" android:progress="100" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Strictness (higher = ignores skin / pale tones)" />
+                <SeekBar android:id="@+id/seekStrict" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" android:progress="70" />
 
-            <androidx.appcompat.widget.SwitchCompat
-                android:id="@+id/swInvert"
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Edge softness" />
+                <SeekBar android:id="@+id/seekCSoft" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" android:progress="30" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnReset"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textColor="#FFFFFF"
-                android:text="Fill the keyed color instead of the rest" />
-
-            <Spinner android:id="@+id/spBlend" android:layout_width="match_parent" android:layout_height="wrap_content" />
-
-            <Button android:id="@+id/btnSave" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Capture &amp; Save" />
+                android:layout_marginTop="10dp"
+                android:text="Reset settings" />
         </LinearLayout>
     </ScrollView>
-</LinearLayout>
+
+    <!-- bottom bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingBottom="28dp"
+        android:paddingTop="12dp">
+
+        <TextView
+            android:id="@+id/btnGallery"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/circle_btn"
+            android:gravity="center"
+            android:text="🖼"
+            android:textColor="#FFFFFF"
+            android:textSize="20sp" />
+
+        <TextView
+            android:id="@+id/btnSnap"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/circle_btn"
+            android:gravity="center"
+            android:text="📷"
+            android:textColor="#FFFFFF"
+            android:textSize="20sp" />
+        <View
+            android:id="@+id/shutter"
+            android:layout_width="76dp"
+            android:layout_height="76dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/shutter" />
+
+        <TextView
+            android:id="@+id/btnFlip"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/circle_btn"
+            android:gravity="center"
+            android:text="🔄"
+            android:textColor="#FFFFFF"
+            android:textSize="20sp" />
+
+        <TextView
+            android:id="@+id/btnClear"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/circle_btn"
+            android:gravity="center"
+            android:text="✕"
+            android:textColor="#FFFFFF"
+            android:textSize="20sp"
+            android:visibility="invisible" />
+    </LinearLayout>
+</FrameLayout>

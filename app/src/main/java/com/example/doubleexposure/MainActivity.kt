@@ -9,18 +9,17 @@ import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.drawable.GradientDrawable
+import android.media.ExifInterface
 import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Size
 import android.view.MotionEvent
 import android.view.View
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
-import android.widget.Button
 import android.widget.ImageView
 import android.widget.RadioGroup
 import android.widget.SeekBar
-import android.widget.Spinner
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -30,49 +29,102 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/**
- * Double exposure with a color-keyed mask.
- *
- * BASE  = the still image (gallery or snapped). Its colors decide where the overlay shows.
- * FILL  = the live camera, shown through the keyed area.
- * "Swap" flips the roles (live camera becomes the base, still image becomes the fill).
- */
+enum class Mode { DOUBLE, COLOR }
+
 data class Params(
+    val mode: Mode = Mode.DOUBLE,
+
+    // Double exposure: RGB-distance key on the base image
     val key: Int = Color.WHITE,
     val tol: Float = 0.25f,
     val soft: Float = 0.15f,
     val opacity: Float = 1f,
-    val fillMatching: Boolean = false, // false: overlay fills everything EXCEPT the key color
+    val fillMatching: Boolean = false,
     val blend: Int = 0,                // 0 normal, 1 screen, 2 multiply
-    val liveIsBase: Boolean = false
+    val liveIsBase: Boolean = false,
+
+    // Color pick: hue/saturation based, so skin tones are not mistaken for red
+    val pick: Int = Color.RED,
+    val hueTol: Float = 0.15f,
+    val strict: Float = 0.7f,
+    val csoft: Float = 0.3f
 )
 
-class Still(val full: Bitmap, val prev: Bitmap, val px: IntArray)
+/** full = high-res base used when saving, prev = screen-sized copy used for the live preview. */
+class Still(val full: Bitmap, val prev: Bitmap)
+
+/** Pre-computed values for the color-pick matcher (one per frame). */
+internal class ColorKey(pr: Params) {
+    private val hsv = FloatArray(3).also { Color.colorToHSV(pr.pick, it) }
+    val ph = hsv[0]
+    val ps = hsv[1]
+    val pv = hsv[2]
+    val neutral = ps < 0.15f                       // white / gray / black: hue is meaningless
+    val hueTol = 6f + pr.hueTol * 54f              // degrees
+    val edge = 4f + pr.csoft * 40f                 // degrees of feathering
+    val satMin = max(0.18f, pr.strict * ps)
+    val vMin = max(0.12f, pv * 0.35f)
+    val kr = Color.red(pr.pick)
+    val kg = Color.green(pr.pick)
+    val kb = Color.blue(pr.pick)
+    val dTol = pr.hueTol * 0.6f
+    val dEdge = 0.02f + pr.csoft * 0.3f
+}
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        const val PREVIEW_W = 1280      // live processing size (raise for sharper preview, lower for speed)
+        const val PREVIEW_H = 960
+        const val PREVIEW_LONG = 1280
+        const val MAX_SIDE = 4096       // longest side of the saved photo (about 12-16 MP, memory safe)
+    }
+
     private lateinit var view: ImageView
-    private lateinit var keyGroup: RadioGroup
+    private lateinit var grid: GridOverlay
+    private lateinit var tabDouble: TextView
+    private lateinit var tabColor: TextView
+    private lateinit var chipText: TextView
+    private lateinit var swatch: View
+    private lateinit var panel: View
+    private lateinit var groupDouble: View
+    private lateinit var groupColor: View
+    private lateinit var btnClear: View
+    private lateinit var btnGrid: View
+    private lateinit var blendGroup: RadioGroup
 
     @Volatile private var params = Params()
     @Volatile private var still: Still? = null
-    @Volatile private var lastBasePx: IntArray? = null
-    @Volatile private var lastW = 0
-    @Volatile private var lastH = 0
+    @Volatile private var pickSrc: Bitmap? = null
+    @Volatile private var busy = false
+
+    private var liveBuf: Bitmap? = null
+    private val outBufs = arrayOfNulls<Bitmap>(2)
+    private var outIdx = 0
 
     private var lens = CameraSelector.LENS_FACING_BACK
     private var imageCapture: ImageCapture? = null
-    private val exec = Executors.newSingleThreadExecutor()
+
+    private val exec = Executors.newSingleThreadExecutor()   // camera frames
+    private val bg = Executors.newSingleThreadExecutor()     // capture + saving
+    private val cores = max(2, Runtime.getRuntime().availableProcessors())
+    private val pool = Executors.newFixedThreadPool(cores)   // pixel math
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     private val askCam = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) startCamera() else toast("Camera permission is needed")
@@ -80,92 +132,229 @@ class MainActivity : AppCompatActivity() {
 
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@registerForActivityResult
-        exec.execute {
+        bg.execute {
             try {
                 val bmp = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { d, info, _ ->
                     d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    val s = min(1f, 2048f / max(info.size.width, info.size.height))
+                    val s = min(1f, MAX_SIDE.toFloat() / max(info.size.width, info.size.height))
                     d.setTargetSize(
-                        (info.size.width * s).roundToInt().coerceAtLeast(1),
-                        (info.size.height * s).roundToInt().coerceAtLeast(1)
+                        max(1, (info.size.width * s).roundToInt()),
+                        max(1, (info.size.height * s).roundToInt())
                     )
                 }
                 setStill(bmp)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 toast("Could not open image")
             }
         }
     }
+
+    // ------------------------------------------------------------------ setup
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         view = findViewById(R.id.view)
-        keyGroup = findViewById(R.id.keyGroup)
+        grid = findViewById(R.id.grid)
+        grid.target = view
+        tabDouble = findViewById(R.id.tabDouble)
+        tabColor = findViewById(R.id.tabColor)
+        chipText = findViewById(R.id.chipText)
+        swatch = findViewById(R.id.swatch)
+        panel = findViewById(R.id.panel)
+        groupDouble = findViewById(R.id.groupDouble)
+        groupColor = findViewById(R.id.groupColor)
+        btnClear = findViewById(R.id.btnClear)
+        btnGrid = findViewById(R.id.btnGrid)
+        blendGroup = findViewById(R.id.blendGroup)
 
-        findViewById<Button>(R.id.btnGallery).setOnClickListener { pickImage.launch("image/*") }
-        findViewById<Button>(R.id.btnSnap).setOnClickListener { snap() }
-        findViewById<Button>(R.id.btnFlip).setOnClickListener {
+        tabDouble.setOnClickListener { setMode(Mode.DOUBLE) }
+        tabColor.setOnClickListener {
+            setMode(Mode.COLOR)
+            toast("Tap the color you want to keep")
+        }
+
+        findViewById<View>(R.id.btnGallery).setOnClickListener { pickImage.launch("image/*") }
+        findViewById<View>(R.id.btnSnap).setOnClickListener { snap() }
+        findViewById<View>(R.id.shutter).setOnClickListener { save() }
+        findViewById<View>(R.id.btnFlip).setOnClickListener {
             lens = if (lens == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT
             else CameraSelector.LENS_FACING_BACK
             startCamera()
         }
-        findViewById<Button>(R.id.btnSwap).setOnClickListener {
+        btnClear.setOnClickListener {
+            still = null
+            btnClear.visibility = View.INVISIBLE
+            toast("Base removed")
+        }
+
+        btnGrid.setOnClickListener {
+            grid.level = (grid.level + 1) % 3
+            btnGrid.alpha = if (grid.level == 0) 0.55f else 1f
+            grid.invalidate()
+            toast(arrayOf("Grid off", "Grid 3×3", "Grid 4×4")[grid.level])
+        }
+        findViewById<View>(R.id.btnSettings).setOnClickListener {
+            panel.visibility = if (panel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+
+        // --- double exposure controls
+        findViewById<View>(R.id.btnWhite).setOnClickListener { params = params.copy(key = Color.WHITE); updateChip() }
+        findViewById<View>(R.id.btnBlack).setOnClickListener { params = params.copy(key = Color.BLACK); updateChip() }
+        findViewById<View>(R.id.btnSwap).setOnClickListener {
             params = params.copy(liveIsBase = !params.liveIsBase)
             toast(if (params.liveIsBase) "Live camera is now the base" else "Still image is now the base")
         }
-        findViewById<Button>(R.id.btnSave).setOnClickListener { save() }
-
-        keyGroup.setOnCheckedChangeListener { _, id ->
-            when (id) {
-                R.id.keyWhite -> params = params.copy(key = Color.WHITE)
-                R.id.keyBlack -> params = params.copy(key = Color.BLACK)
-                R.id.keyPick -> toast("Tap the image to pick a color")
-            }
-        }
-
-        findViewById<SeekBar>(R.id.seekTol).onChange { params = params.copy(tol = it / 100f) }
-        findViewById<SeekBar>(R.id.seekSoft).onChange { params = params.copy(soft = it / 100f) }
-        findViewById<SeekBar>(R.id.seekOpacity).onChange { params = params.copy(opacity = it / 100f) }
+        seek(R.id.seekTol) { params = params.copy(tol = it) }
+        seek(R.id.seekSoft) { params = params.copy(soft = it) }
+        seek(R.id.seekOpacity) { params = params.copy(opacity = it) }
         findViewById<SwitchCompat>(R.id.swInvert).setOnCheckedChangeListener { _, c ->
             params = params.copy(fillMatching = c)
         }
-
-        val sp = findViewById<Spinner>(R.id.spBlend)
-        sp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
-            listOf("Normal", "Screen", "Multiply"))
-        sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                params = params.copy(blend = pos)
-            }
-            override fun onNothingSelected(p: AdapterView<*>?) {}
+        blendGroup.setOnCheckedChangeListener { _, id ->
+            params = params.copy(
+                blend = when (id) {
+                    R.id.blendScreen -> 1
+                    R.id.blendMultiply -> 2
+                    else -> 0
+                }
+            )
         }
 
-        // Tap-to-pick color from the base image
+        // --- color pick controls
+        seek(R.id.seekHue) { params = params.copy(hueTol = it) }
+        seek(R.id.seekStrict) { params = params.copy(strict = it) }
+        seek(R.id.seekCSoft) { params = params.copy(csoft = it) }
+
+        findViewById<View>(R.id.btnReset).setOnClickListener {
+            params = Params(mode = params.mode)
+            syncUi()
+            updateChip()
+            toast("Settings reset")
+        }
+
+        // Tap (or drag) on the image to pick the color under the finger
         view.setOnTouchListener { _, e ->
-            if (keyGroup.checkedRadioButtonId != R.id.keyPick) return@setOnTouchListener false
             if (e.action == MotionEvent.ACTION_DOWN || e.action == MotionEvent.ACTION_MOVE) {
-                pickColorAt(e.x, e.y)
+                pickAt(e.x, e.y)
             }
             true
         }
+
+        syncUi()
+        setMode(Mode.DOUBLE)
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
             startCamera()
         else askCam.launch(Manifest.permission.CAMERA)
     }
 
-    // ---------------------------------------------------------------- camera
+    override fun onDestroy() {
+        super.onDestroy()
+        exec.shutdown(); bg.shutdown(); pool.shutdown()
+    }
+
+    // ------------------------------------------------------------------ UI helpers
+
+    private fun setMode(m: Mode) {
+        params = params.copy(mode = m)
+        val dbl = m == Mode.DOUBLE
+        tabDouble.setBackgroundResource(if (dbl) R.drawable.seg_on else 0)
+        tabColor.setBackgroundResource(if (dbl) 0 else R.drawable.seg_on)
+        tabDouble.setTextColor(if (dbl) Color.BLACK else Color.WHITE)
+        tabColor.setTextColor(if (dbl) Color.WHITE else Color.BLACK)
+        groupDouble.visibility = if (dbl) View.VISIBLE else View.GONE
+        groupColor.visibility = if (dbl) View.GONE else View.VISIBLE
+        updateChip()
+    }
+
+    private fun updateChip() = runOnUiThread {
+        val p = params
+        val c = if (p.mode == Mode.DOUBLE) p.key else p.pick
+        (swatch.background.mutate() as GradientDrawable).setColor(c)
+        val label = if (p.mode == Mode.DOUBLE) "key" else "keeping"
+        chipText.text = String.format("%s  #%06X", label, c and 0xFFFFFF)
+    }
+
+    private fun seek(id: Int, onChange: (Float) -> Unit) {
+        findViewById<SeekBar>(id).setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) = onChange(v / 100f)
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+    }
+
+    private fun setSeek(id: Int, v: Float) {
+        findViewById<SeekBar>(id).progress = (v * 100).roundToInt()
+    }
+
+    private fun syncUi() {
+        val p = params
+        setSeek(R.id.seekTol, p.tol)
+        setSeek(R.id.seekSoft, p.soft)
+        setSeek(R.id.seekOpacity, p.opacity)
+        setSeek(R.id.seekHue, p.hueTol)
+        setSeek(R.id.seekStrict, p.strict)
+        setSeek(R.id.seekCSoft, p.csoft)
+        findViewById<SwitchCompat>(R.id.swInvert).isChecked = p.fillMatching
+        blendGroup.check(
+            when (p.blend) {
+                1 -> R.id.blendScreen
+                2 -> R.id.blendMultiply
+                else -> R.id.blendNormal
+            }
+        )
+    }
+
+    private fun toast(msg: String) = runOnUiThread {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    /** Pick the color under the finger (averaged over a small patch so noise doesn't matter). */
+    private fun pickAt(x: Float, y: Float) {
+        val src = pickSrc ?: return
+        val inv = Matrix()
+        if (!view.imageMatrix.invert(inv)) return
+        val pt = floatArrayOf(x, y)
+        inv.mapPoints(pt)
+        val cx = pt[0].toInt()
+        val cy = pt[1].toInt()
+        if (cx < 0 || cy < 0 || cx >= src.width || cy >= src.height) return
+
+        var r = 0
+        var g = 0
+        var b = 0
+        var n = 0
+        for (dy in -3..3) {
+            for (dx in -3..3) {
+                val px = (cx + dx).coerceIn(0, src.width - 1)
+                val py = (cy + dy).coerceIn(0, src.height - 1)
+                val c = src.getPixel(px, py)
+                r += Color.red(c); g += Color.green(c); b += Color.blue(c); n++
+            }
+        }
+        val color = Color.rgb(r / n, g / n, b / n)
+        params = if (params.mode == Mode.DOUBLE) params.copy(key = color) else params.copy(pick = color)
+        updateChip()
+    }
+
+    // ------------------------------------------------------------------ camera
 
     private fun startCamera() {
         val fut = ProcessCameraProvider.getInstance(this)
         fut.addListener({
             val provider = fut.get()
+            val selector = CameraSelector.Builder().requireLensFacing(lens).build()
 
-            val analysisRs = ResolutionSelector.Builder().setResolutionStrategy(
-                ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
-            ).build()
+            val analysisRs = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(PREVIEW_W, PREVIEW_H),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    )
+                ).build()
             val analysis = ImageAnalysis.Builder()
                 .setResolutionSelector(analysisRs)
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -173,117 +362,230 @@ class MainActivity : AppCompatActivity() {
                 .build()
             analysis.setAnalyzer(exec) { onFrame(it) }
 
-            val capRs = ResolutionSelector.Builder().setResolutionStrategy(
-                ResolutionStrategy(Size(1920, 1440), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
-            ).build()
-            val cap = ImageCapture.Builder().setResolutionSelector(capRs).build()
-            imageCapture = cap
-
-            provider.unbindAll()
-            provider.bindToLifecycle(
-                this,
-                CameraSelector.Builder().requireLensFacing(lens).build(),
-                analysis, cap
-            )
+            // Try the sensor's highest resolution first, fall back to the normal maximum.
+            val bound = try {
+                val cap = buildCapture(highRes = true)
+                provider.unbindAll()
+                provider.bindToLifecycle(this, selector, analysis, cap)
+                imageCapture = cap
+                true
+            } catch (e: Exception) {
+                false
+            }
+            if (!bound) {
+                val cap = buildCapture(highRes = false)
+                provider.unbindAll()
+                provider.bindToLifecycle(this, selector, analysis, cap)
+                imageCapture = cap
+            }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun buildCapture(highRes: Boolean): ImageCapture {
+        val rs = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+            .apply {
+                if (highRes) setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+            }
+            .build()
+        return ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setResolutionSelector(rs)
+            .build()
     }
 
     private fun onFrame(proxy: ImageProxy) {
         try {
+            val pr = params
+            val st = still
             val raw = proxy.toBitmap()
             val rot = proxy.imageInfo.rotationDegrees
             val mirror = lens == CameraSelector.LENS_FACING_FRONT
-            val st = still
-            val out = if (st == null) orient(raw, rot, mirror, 540, 720)
-            else composite(raw, rot, mirror, st.prev, st.px, params, remember = true)
-            runOnUiThread { view.setImageBitmap(out) }
-        } catch (_: Exception) {
+            val rw = if (rot % 180 == 0) raw.width else raw.height
+            val rh = if (rot % 180 == 0) raw.height else raw.width
+            val w = st?.prev?.width ?: rw
+            val h = st?.prev?.height ?: rh
+
+            var lb = liveBuf
+            if (lb == null || lb.width != w || lb.height != h) {
+                lb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                liveBuf = lb
+            }
+            orientInto(raw, rot, mirror, lb)
+            raw.recycle()
+
+            outIdx = 1 - outIdx
+            var ob = outBufs[outIdx]
+            if (ob == null || ob.width != w || ob.height != h) {
+                ob = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                outBufs[outIdx] = ob
+            }
+            process(lb, st?.prev, pr, ob)
+
+            pickSrc = if (pr.mode == Mode.DOUBLE && st != null && !pr.liveIsBase) st.prev else lb
+            runOnUiThread {
+                view.setImageBitmap(ob)
+                if (grid.level > 0) grid.invalidate()
+            }
+        } catch (_: Throwable) {
         } finally {
             proxy.close()
         }
     }
 
-    private fun capture(cb: (Bitmap, Int, Boolean) -> Unit) {
-        val cap = imageCapture ?: return
+    /** Takes a max-quality still and hands back the raw JPEG bytes. */
+    private fun capture(cb: (ByteArray, Int, Boolean) -> Unit) {
+        val cap = imageCapture
+        if (cap == null) {
+            busy = false
+            return
+        }
         val mirror = lens == CameraSelector.LENS_FACING_FRONT
-        cap.takePicture(exec, object : ImageCapture.OnImageCapturedCallback() {
+        cap.takePicture(bg, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
-                try {
-                    val bmp = image.toBitmap()
-                    val rot = image.imageInfo.rotationDegrees
-                    cb(bmp, rot, mirror)
+                val (bytes, rot) = try {
+                    val buf = image.planes[0].buffer
+                    val b = ByteArray(buf.remaining())
+                    buf.get(b)
+                    Pair(b, image.imageInfo.rotationDegrees)
                 } finally {
                     image.close()
                 }
+                cb(bytes, rot, mirror)
             }
+
             override fun onError(exception: ImageCaptureException) {
+                busy = false
                 toast("Capture failed")
             }
         })
     }
 
-    // ---------------------------------------------------------------- actions
+    // ------------------------------------------------------------------ actions
 
-    /** Take a photo with the current camera and use it as the still image. */
+    /** Snap: take a photo with the current camera and use it as the base image. */
     private fun snap() {
-        capture { bmp, rot, mirror ->
-            val rw = if (rot % 180 == 0) bmp.width else bmp.height
-            val rh = if (rot % 180 == 0) bmp.height else bmp.width
-            val s = min(1f, 2048f / max(rw, rh))
-            setStill(orient(bmp, rot, mirror, (rw * s).roundToInt(), (rh * s).roundToInt()))
-            toast("Base image set. Flip camera if you like, then Capture & Save.")
+        if (busy) return
+        busy = true
+        toast("Capturing base…")
+        capture { bytes, rot, mirror ->
+            try {
+                val src = decodeCapped(bytes)
+                val eff = if (exifRotated(bytes)) 0 else rot
+                val rw = if (eff % 180 == 0) src.width else src.height
+                val rh = if (eff % 180 == 0) src.height else src.width
+                val nat = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
+                orientInto(src, eff, mirror, nat)
+                src.recycle()
+                setStill(nat)
+                toast("Base set. Frame your second shot.")
+            } catch (e: Throwable) {
+                toast("Snap failed: ${e.message}")
+            } finally {
+                busy = false
+            }
         }
     }
 
+    /** Shutter: take a max-quality photo and save the blended result. */
     private fun save() {
+        if (busy) return
+        busy = true
+        toast("Capturing…")
+        val pr = params
         val st = still
-        if (st == null) {
-            toast("Pick or snap a base image first")
+        capture { bytes, rot, mirror ->
+            try {
+                val live = decodeCapped(bytes)
+                val eff = if (exifRotated(bytes)) 0 else rot
+                val rw = if (eff % 180 == 0) live.width else live.height
+                val rh = if (eff % 180 == 0) live.height else live.width
+
+                var tw = rw
+                var th = rh
+                if (st != null) {
+                    val sl = max(st.full.width, st.full.height)
+                    val target = max(sl, max(rw, rh))
+                    val sc = target / sl.toFloat()
+                    tw = (st.full.width * sc).roundToInt()
+                    th = (st.full.height * sc).roundToInt()
+                }
+
+                val liveFit = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+                orientInto(live, eff, mirror, liveFit)
+                live.recycle()
+
+                val stillFit: Bitmap? = when {
+                    st == null -> null
+                    st.full.width == tw && st.full.height == th -> st.full
+                    else -> Bitmap.createScaledBitmap(st.full, tw, th, true)
+                }
+
+                val out = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+                process(liveFit, stillFit, pr, out)
+                liveFit.recycle()
+                if (stillFit != null && stillFit !== st?.full) stillFit.recycle()
+
+                store(out)
+                out.recycle()
+            } catch (e: Throwable) {
+                toast("Save failed: ${e.message}")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    private fun store(bmp: Bitmap) {
+        val cv = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "DX_${System.currentTimeMillis()}.jpg")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/DoubleExposure")
+        }
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
+        if (uri == null) {
+            toast("Save failed")
             return
         }
-        val pr = params
-        capture { bmp, rot, mirror ->
-            val result = composite(bmp, rot, mirror, st.full, null, pr, remember = false)
-            val cv = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, "DX_${System.currentTimeMillis()}.jpg")
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/DoubleExposure")
-            }
-            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
-            if (uri != null) {
-                contentResolver.openOutputStream(uri)?.use { result.compress(Bitmap.CompressFormat.JPEG, 95, it) }
-                toast("Saved to Pictures/DoubleExposure")
-            } else toast("Save failed")
-        }
-    }
-
-    private fun pickColorAt(x: Float, y: Float) {
-        val inv = Matrix()
-        if (!view.imageMatrix.invert(inv)) return
-        val pt = floatArrayOf(x, y)
-        inv.mapPoints(pt)
-        val px = lastBasePx ?: return
-        val ix = pt[0].toInt()
-        val iy = pt[1].toInt()
-        if (ix < 0 || iy < 0 || ix >= lastW || iy >= lastH) return
-        params = params.copy(key = px[iy * lastW + ix] or (0xFF shl 24))
+        contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.JPEG, 97, it) }
+        toast("Saved ${bmp.width}×${bmp.height} to Pictures/DoubleExposure")
     }
 
     private fun setStill(bmp: Bitmap) {
-        val s = 800f / max(bmp.width, bmp.height)
+        val s = PREVIEW_LONG.toFloat() / max(bmp.width, bmp.height)
         val prev = if (s < 1f) Bitmap.createScaledBitmap(
-            bmp, (bmp.width * s).roundToInt(), (bmp.height * s).roundToInt(), true
+            bmp, max(1, (bmp.width * s).roundToInt()), max(1, (bmp.height * s).roundToInt()), true
         ) else bmp
-        val px = IntArray(prev.width * prev.height)
-        prev.getPixels(px, 0, prev.width, 0, 0, prev.width, prev.height)
-        still = Still(bmp, prev, px)
+        still = Still(bmp, prev)
+        runOnUiThread { btnClear.visibility = View.VISIBLE }
     }
 
-    // ---------------------------------------------------------------- image math
+    // ------------------------------------------------------------------ decoding / orientation
 
-    /** Rotate/mirror a camera frame and center-crop it to w x h. */
-    private fun orient(src: Bitmap, rot: Int, mirror: Boolean, w: Int, h: Int): Bitmap {
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    private fun decodeCapped(bytes: ByteArray): Bitmap =
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { d, info, _ ->
+            d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val s = min(1f, MAX_SIDE.toFloat() / max(info.size.width, info.size.height))
+            d.setTargetSize(
+                max(1, (info.size.width * s).roundToInt()),
+                max(1, (info.size.height * s).roundToInt())
+            )
+        }
+
+    /** ImageDecoder already applies EXIF rotation, so don't rotate twice. */
+    private fun exifRotated(bytes: ByteArray): Boolean = try {
+        val o = ExifInterface(ByteArrayInputStream(bytes))
+            .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        o != ExifInterface.ORIENTATION_NORMAL && o != ExifInterface.ORIENTATION_UNDEFINED
+    } catch (e: Exception) {
+        false
+    }
+
+    /** Rotate/mirror src and draw it center-cropped into dst. */
+    private fun orientInto(src: Bitmap, rot: Int, mirror: Boolean, dst: Bitmap) {
+        val w = dst.width
+        val h = dst.height
         val rw = if (rot % 180 == 0) src.width else src.height
         val rh = if (rot % 180 == 0) src.height else src.width
         val m = Matrix()
@@ -293,42 +595,75 @@ class MainActivity : AppCompatActivity() {
         val s = max(w / rw.toFloat(), h / rh.toFloat())
         m.postScale(s, s)
         m.postTranslate(w / 2f, h / 2f)
-        Canvas(out).drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
-        return out
+        Canvas(dst).drawBitmap(src, m, paint)
     }
 
-    private fun composite(
-        live: Bitmap, rot: Int, mirror: Boolean,
-        stillBmp: Bitmap, stillPx: IntArray?, pr: Params, remember: Boolean
-    ): Bitmap {
-        val w = stillBmp.width
-        val h = stillBmp.height
-        val sPx = stillPx ?: IntArray(w * h).also { stillBmp.getPixels(it, 0, w, 0, 0, w, h) }
-        val lPx = IntArray(w * h)
-        orient(live, rot, mirror, w, h).getPixels(lPx, 0, w, 0, 0, w, h)
+    // ------------------------------------------------------------------ pixel math
 
-        val base = if (pr.liveIsBase) lPx else sPx
-        val fill = if (pr.liveIsBase) sPx else lPx
-        val out = IntArray(w * h)
-        blendPixels(base, fill, out, pr)
-
-        if (remember) {
-            lastBasePx = base; lastW = w; lastH = h
+    private fun parallelBands(h: Int, task: (Int, Int) -> Unit) {
+        val bands = cores * 4
+        val step = (h + bands - 1) / bands
+        val latch = CountDownLatch(bands)
+        for (b in 0 until bands) {
+            val y0 = b * step
+            val y1 = min(h, y0 + step)
+            pool.execute {
+                try {
+                    if (y0 < y1) task(y0, y1)
+                } finally {
+                    latch.countDown()
+                }
+            }
         }
-        return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+        latch.await()
     }
 
     /**
-     * For every pixel: measure how close the BASE pixel is to the key color.
-     * Where the mask says so, the FILL shows through (optionally blended with the base).
+     * live  = oriented live frame, same size as out
+     * base  = the still image (same size) or null
      */
-    private fun blendPixels(base: IntArray, fill: IntArray, out: IntArray, p: Params) {
+    private fun process(live: Bitmap, base: Bitmap?, pr: Params, out: Bitmap) {
+        val w = out.width
+        val h = out.height
+        val ck = if (pr.mode == Mode.COLOR) ColorKey(pr) else null
+
+        parallelBands(h) { y0, y1 ->
+            val rows = y1 - y0
+            val n = w * rows
+            val lp = IntArray(n)
+            live.getPixels(lp, 0, w, 0, y0, w, rows)
+            val sp: IntArray? = if (base != null) IntArray(n).also { base.getPixels(it, 0, w, 0, y0, w, rows) } else null
+            val op = IntArray(n)
+
+            if (ck != null) {
+                colorPick(lp, sp, op, n, ck)
+            } else if (sp == null) {
+                System.arraycopy(lp, 0, op, 0, n)
+            } else if (pr.liveIsBase) {
+                blendDouble(lp, sp, op, n, pr)
+            } else {
+                blendDouble(sp, lp, op, n, pr)
+            }
+            synchronized(out) { out.setPixels(op, 0, w, 0, y0, w, rows) }
+        }
+    }
+
+    private fun smooth(x: Float): Float {
+        val t = x.coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    /**
+     * Double exposure: pixels of BASE far from the key color let FILL show through.
+     * (or the reverse when "fill the keyed color" is on)
+     */
+    private fun blendDouble(base: IntArray, fill: IntArray, out: IntArray, n: Int, p: Params) {
         val kr = Color.red(p.key)
         val kg = Color.green(p.key)
         val kb = Color.blue(p.key)
         val soft = max(p.soft, 0.001f)
 
-        for (i in base.indices) {
+        for (i in 0 until n) {
             val b = base[i]
             val f = fill[i]
             val br = (b shr 16) and 255
@@ -343,45 +678,92 @@ class MainActivity : AppCompatActivity() {
             val db = (bb - kb) / 255f
             val d = sqrt((dr * dr + dg * dg + db * db) / 3f)
 
-            val t = ((d - p.tol) / soft).coerceIn(0f, 1f)
-            val far = t * t * (3f - 2f * t)          // 0 = matches key, 1 = far from key
+            val far = smooth((d - p.tol) / soft)       // 0 = matches key, 1 = far from key
             val m = (if (p.fillMatching) 1f - far else far) * p.opacity
 
             val rr: Int
             val rg: Int
             val rb: Int
             when (p.blend) {
-                1 -> { // screen
+                1 -> {
                     rr = 255 - (255 - br) * (255 - fr) / 255
                     rg = 255 - (255 - bg) * (255 - fg) / 255
                     rb = 255 - (255 - bb) * (255 - fb) / 255
                 }
-                2 -> { // multiply
+                2 -> {
                     rr = br * fr / 255
                     rg = bg * fg / 255
                     rb = bb * fb / 255
                 }
-                else -> { rr = fr; rg = fg; rb = fb }
+                else -> {
+                    rr = fr; rg = fg; rb = fb
+                }
             }
 
-            val or = br + ((rr - br) * m).toInt()
-            val og = bg + ((rg - bg) * m).toInt()
-            val ob = bb + ((rb - bb) * m).toInt()
-            out[i] = (0xFF shl 24) or (or shl 16) or (og shl 8) or ob
+            val outR = br + ((rr - br) * m).toInt()
+            val outG = bg + ((rg - bg) * m).toInt()
+            val outB = bb + ((rb - bb) * m).toInt()
+            out[i] = (0xFF shl 24) or (outR shl 16) or (outG shl 8) or outB
         }
     }
 
-    // ---------------------------------------------------------------- helpers
+    /**
+     * Color pick: keep only live pixels whose HUE matches the tapped color.
+     * Saturation and brightness gates stop pale/skin tones from leaking in when you pick red.
+     * Everything else becomes the base image (if set) or a grayscale version of the live view.
+     */
+    private fun colorPick(live: IntArray, rest: IntArray?, out: IntArray, n: Int, k: ColorKey) {
+        for (i in 0 until n) {
+            val p = live[i]
+            val r = (p shr 16) and 255
+            val g = (p shr 8) and 255
+            val b = p and 255
 
-    private fun SeekBar.onChange(cb: (Int) -> Unit) {
-        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) = cb(v)
-            override fun onStartTrackingTouch(s: SeekBar?) {}
-            override fun onStopTrackingTouch(s: SeekBar?) {}
-        })
-    }
+            val mx = max(r, max(g, b))
+            val mn = min(r, min(g, b))
+            val delta = mx - mn
 
-    private fun toast(msg: String) = runOnUiThread {
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            val m: Float
+            if (k.neutral) {
+                val dr = (r - k.kr) / 255f
+                val dg = (g - k.kg) / 255f
+                val db = (b - k.kb) / 255f
+                val d = sqrt((dr * dr + dg * dg + db * db) / 3f)
+                m = 1f - smooth((d - k.dTol) / k.dEdge)
+            } else {
+                val v = mx / 255f
+                val s = if (mx == 0) 0f else delta.toFloat() / mx
+                val h = when {
+                    delta == 0 -> 0f
+                    mx == r -> 60f * (((g - b).toFloat() / delta).mod(6f))
+                    mx == g -> 60f * ((b - r).toFloat() / delta + 2f)
+                    else -> 60f * ((r - g).toFloat() / delta + 4f)
+                }
+                var dh = abs(h - k.ph)
+                if (dh > 180f) dh = 360f - dh
+                val hs = 1f - ((dh - k.hueTol) / k.edge).coerceIn(0f, 1f)
+                val ss = ((s - k.satMin) / 0.1f + 1f).coerceIn(0f, 1f)
+                val vs = ((v - k.vMin) / 0.05f + 1f).coerceIn(0f, 1f)
+                m = hs * ss * vs
+            }
+
+            val xr: Int
+            val xg: Int
+            val xb: Int
+            if (rest != null) {
+                val q = rest[i]
+                xr = (q shr 16) and 255
+                xg = (q shr 8) and 255
+                xb = q and 255
+            } else {
+                val y = (r * 77 + g * 151 + b * 28) shr 8
+                xr = y; xg = y; xb = y
+            }
+
+            val outR = xr + ((r - xr) * m).toInt()
+            val outG = xg + ((g - xg) * m).toInt()
+            val outB = xb + ((b - xb) * m).toInt()
+            out[i] = (0xFF shl 24) or (outR shl 16) or (outG shl 8) or outB
+        }
     }
 }
