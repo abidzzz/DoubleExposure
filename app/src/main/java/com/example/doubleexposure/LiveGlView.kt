@@ -86,6 +86,8 @@ uniform float uSatMin;
 uniform float uVMin;
 uniform float uDTol;
 uniform float uDEdge;
+uniform vec4 uLookA;
+uniform vec4 uLookB;
 
 vec3 rgb2hsv(vec3 c) {
     float mx = max(c.r, max(c.g, c.b));
@@ -100,6 +102,22 @@ vec3 rgb2hsv(vec3 c) {
     }
     float s = mx > 0.0 ? d / mx : 0.0;
     return vec3(h, s, mx);
+}
+
+vec3 grade(vec3 c, vec2 uv) {
+    c += uLookA.x * 0.2;
+    c = (c - 0.5) * (1.0 + uLookA.y) + 0.5;
+    float y = dot(c, vec3(0.299, 0.587, 0.114));
+    c = vec3(y) + (c - vec3(y)) * (1.0 + uLookA.z);
+    c.r += uLookA.w * 0.08;
+    c.b -= uLookA.w * 0.08;
+    float t = clamp(dot(c, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+    c += uLookB.z * ((1.0 - t) * (1.0 - t) * vec3(-0.04, 0.02, 0.05) + t * t * vec3(0.05, 0.01, -0.04));
+    float f = uLookB.x * 0.15;
+    c = c * (1.0 - f) + f;
+    float d = distance(uv, vec2(0.5)) * 1.41421356;
+    c *= 1.0 - uLookB.y * 0.6 * d * d;
+    return clamp(c, 0.0, 1.0);
 }
 
 void main() {
@@ -139,6 +157,7 @@ void main() {
         }
         outc = mix(rest, live, m);
     }
+    if (uLookB.w > 0.5) outc = grade(outc, vUv);
     gl_FragColor = vec4(outc, 1.0);
 }
 """
@@ -366,6 +385,10 @@ class LiveGlView @JvmOverloads constructor(
             GLES20.glUniform1f(u("uVMin"), ck.vMin)
             GLES20.glUniform1f(u("uDTol"), ck.dTol)
             GLES20.glUniform1f(u("uDEdge"), ck.dEdge)
+
+            val lk = pr.look.scaled(pr.lookStrength)
+            GLES20.glUniform4f(u("uLookA"), lk.bri, lk.con, lk.sat, lk.warm)
+            GLES20.glUniform4f(u("uLookB"), lk.fade, lk.vig, lk.split, if (lk.neutral) 0f else 1f)
 
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         }

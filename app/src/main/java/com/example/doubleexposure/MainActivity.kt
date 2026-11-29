@@ -19,6 +19,7 @@ import android.util.Log
 import android.util.Size
 import android.view.MotionEvent
 import android.view.View
+import android.widget.LinearLayout
 import android.widget.RadioGroup
 import android.widget.SeekBar
 import android.widget.TextView
@@ -65,7 +66,11 @@ data class Params(
     val pick: Int = Color.RED,
     val hueTol: Float = 0.15f,
     val strict: Float = 0.7f,
-    val csoft: Float = 0.3f
+    val csoft: Float = 0.3f,
+
+    // optional colour grade (set by presets); Look() = no change
+    val look: Look = Look(),
+    val lookStrength: Float = 1f
 )
 
 /** full = high-res base used when saving, prev = screen-sized copy used for the live preview. */
@@ -110,6 +115,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnClear: View
     private lateinit var btnGrid: View
     private lateinit var blendGroup: RadioGroup
+    private lateinit var presetPanel: View
+    private lateinit var presetModeLabel: TextView
+    private lateinit var presetRowMode: LinearLayout
+    private lateinit var presetRowLook: LinearLayout
+    private val picked = HashMap<PresetGroup, String>()
 
     @Volatile private var params = Params()
         set(v) {
@@ -176,6 +186,11 @@ class MainActivity : AppCompatActivity() {
         btnClear = findViewById(R.id.btnClear)
         btnGrid = findViewById(R.id.btnGrid)
         blendGroup = findViewById(R.id.blendGroup)
+        presetPanel = findViewById(R.id.presetPanel)
+        presetModeLabel = findViewById(R.id.presetModeLabel)
+        presetRowMode = findViewById(R.id.presetRowMode)
+        presetRowLook = findViewById(R.id.presetRowLook)
+        seek(R.id.seekLook) { params = params.copy(lookStrength = it) }
 
         tabDouble.setOnClickListener { setMode(Mode.DOUBLE) }
         tabColor.setOnClickListener {
@@ -183,15 +198,17 @@ class MainActivity : AppCompatActivity() {
             toast("Tap the color you want to keep")
         }
 
-        findViewById<View>(R.id.btnGallery).setOnClickListener { pickImage.launch("image/*") }
-        findViewById<View>(R.id.btnSnap).setOnClickListener { snap() }
-        findViewById<View>(R.id.shutter).setOnClickListener { save() }
+        findViewById<View>(R.id.btnGallery).setOnClickListener { closePanels(); pickImage.launch("image/*") }
+        findViewById<View>(R.id.btnSnap).setOnClickListener { closePanels(); snap() }
+        findViewById<View>(R.id.shutter).setOnClickListener { closePanels(); save() }
         findViewById<View>(R.id.btnFlip).setOnClickListener {
+            closePanels()
             lens = if (lens == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT
             else CameraSelector.LENS_FACING_BACK
             startCamera()
         }
         btnClear.setOnClickListener {
+            closePanels()
             still = null
             glView.setStill(null)
             btnClear.visibility = View.INVISIBLE
@@ -200,16 +217,25 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnGrid.setOnClickListener {
+            closePanels()
             grid.level = (grid.level + 1) % 3
             btnGrid.alpha = if (grid.level == 0) 0.55f else 1f
             grid.invalidate()
             toast(arrayOf("Grid off", "Grid 3×3", "Golden ratio")[grid.level])
         }
         findViewById<View>(R.id.btnPhotos).setOnClickListener {
+            closePanels()
             startActivity(Intent(this, GalleryActivity::class.java))
         }
         findViewById<View>(R.id.btnSettings).setOnClickListener {
-            panel.visibility = if (panel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            val wasOpen = panel.visibility == View.VISIBLE
+            closePanels()
+            if (!wasOpen) panel.visibility = View.VISIBLE
+        }
+        findViewById<View>(R.id.btnPresets).setOnClickListener {
+            val wasOpen = presetPanel.visibility == View.VISIBLE
+            closePanels()
+            if (!wasOpen) presetPanel.visibility = View.VISIBLE
         }
 
         // --- double exposure controls
@@ -242,15 +268,22 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<View>(R.id.btnReset).setOnClickListener {
             params = Params(mode = params.mode)
+            picked.clear()
+            buildPresetRow()
             syncUi()
             updateChip()
             toast("Settings reset")
         }
 
         // Tap (or drag) on the image to pick the color under the finger
+        var swallow = false
         glView.setOnTouchListener { _, e ->
-            if (e.action == MotionEvent.ACTION_DOWN || e.action == MotionEvent.ACTION_MOVE) {
-                pickAt(e.x, e.y)
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    swallow = panelsOpen()
+                    if (swallow) closePanels() else pickAt(e.x, e.y)
+                }
+                MotionEvent.ACTION_MOVE -> if (!swallow) pickAt(e.x, e.y)
             }
             true
         }
@@ -261,8 +294,8 @@ class MainActivity : AppCompatActivity() {
         // press back twice to exit (first press closes the settings panel if it is open)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (panel.visibility == View.VISIBLE) {
-                    panel.visibility = View.GONE
+                if (panelsOpen()) {
+                    closePanels()
                     return
                 }
                 val now = SystemClock.elapsedRealtime()
@@ -306,7 +339,51 @@ class MainActivity : AppCompatActivity() {
         tabColor.setTextColor(if (dbl) Color.WHITE else Color.BLACK)
         groupDouble.visibility = if (dbl) View.VISIBLE else View.GONE
         groupColor.visibility = if (dbl) View.GONE else View.VISIBLE
+        buildPresetRow()
         updateChip()
+    }
+
+    private fun panelsOpen() = panel.visibility == View.VISIBLE || presetPanel.visibility == View.VISIBLE
+
+    private fun closePanels() {
+        panel.visibility = View.GONE
+        presetPanel.visibility = View.GONE
+    }
+
+    private fun buildPresetRow() {
+        presetRowMode.removeAllViews()
+        presetRowLook.removeAllViews()
+        val dp = resources.displayMetrics.density
+        fun chip(row: LinearLayout, label: String, on: Boolean, click: () -> Unit) {
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
+                setBackgroundResource(if (on) R.drawable.seg_on else R.drawable.seg_bg)
+                setTextColor(if (on) Color.BLACK else Color.WHITE)
+                setOnClickListener { click() }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = (6 * dp).toInt() }
+            })
+        }
+        fun add(row: LinearLayout, p: Preset) = chip(row, p.name, picked[p.group] == p.name) {
+            picked[p.group] = p.name
+            params = p.transform(params)
+            syncUi()
+            updateChip()
+            buildPresetRow()
+        }
+        val dbl = params.mode == Mode.DOUBLE
+        presetModeLabel.text = if (dbl) "Double exposure presets" else "Color pick presets"
+        Presets.all.filter { it.group == if (dbl) PresetGroup.DOUBLE else PresetGroup.COLOR }.forEach { add(presetRowMode, it) }
+        chip(presetRowLook, "No look", picked[PresetGroup.LOOK] == null) {
+            picked.remove(PresetGroup.LOOK)
+            params = params.copy(look = Look())
+            buildPresetRow()
+        }
+        Presets.all.filter { it.group == PresetGroup.LOOK }.forEach { add(presetRowLook, it) }
     }
 
     private fun updateChip() = runOnUiThread {
@@ -337,6 +414,7 @@ class MainActivity : AppCompatActivity() {
         setSeek(R.id.seekHue, p.hueTol)
         setSeek(R.id.seekStrict, p.strict)
         setSeek(R.id.seekCSoft, p.csoft)
+        setSeek(R.id.seekLook, p.lookStrength)
         findViewById<SwitchCompat>(R.id.swInvert).isChecked = p.fillMatching
         blendGroup.check(
             when (p.blend) {
@@ -700,6 +778,7 @@ class MainActivity : AppCompatActivity() {
         val w = out.width
         val h = out.height
         val ck = if (pr.mode == Mode.COLOR) ColorKey(pr) else null
+        val lk = pr.look.scaled(pr.lookStrength)
 
         parallelBands(h) { y0, y1 ->
             val rows = y1 - y0
@@ -718,7 +797,48 @@ class MainActivity : AppCompatActivity() {
             } else {
                 blendDouble(sp, lp, op, n, pr)
             }
+            if (!lk.neutral) applyLook(op, w, y0, h, lk)
             synchronized(out) { out.setPixels(op, 0, w, 0, y0, w, rows) }
+        }
+    }
+
+    private fun to255(v: Float) = (v.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+
+    /** Colour grade. Mirrors grade() in LiveGlView's fragment shader; change both together. */
+    private fun applyLook(px: IntArray, w: Int, y0: Int, h: Int, k: Look) {
+        val con = 1f + k.con
+        val sat = 1f + k.sat
+        val fade = k.fade * 0.15f
+        for (row in 0 until px.size / w) {
+            val dv = (y0 + row + 0.5f) / h - 0.5f
+            for (x in 0 until w) {
+                val i = row * w + x
+                val p = px[i]
+                var r = ((p shr 16) and 255) / 255f + k.bri * 0.2f
+                var g = ((p shr 8) and 255) / 255f + k.bri * 0.2f
+                var b = (p and 255) / 255f + k.bri * 0.2f
+                r = (r - 0.5f) * con + 0.5f
+                g = (g - 0.5f) * con + 0.5f
+                b = (b - 0.5f) * con + 0.5f
+                val y = 0.299f * r + 0.587f * g + 0.114f * b
+                r = y + (r - y) * sat
+                g = y + (g - y) * sat
+                b = y + (b - y) * sat
+                r += k.warm * 0.08f
+                b -= k.warm * 0.08f
+                val t = (0.299f * r + 0.587f * g + 0.114f * b).coerceIn(0f, 1f)
+                val sh = (1f - t) * (1f - t)
+                val hi = t * t
+                r += k.split * (sh * -0.04f + hi * 0.05f)
+                g += k.split * (sh * 0.02f + hi * 0.01f)
+                b += k.split * (sh * 0.05f + hi * -0.04f)
+                r = r * (1f - fade) + fade
+                g = g * (1f - fade) + fade
+                b = b * (1f - fade) + fade
+                val du = (x + 0.5f) / w - 0.5f
+                val vg = 1f - k.vig * 0.6f * (du * du + dv * dv) * 2f
+                px[i] = (0xFF shl 24) or (to255(r * vg) shl 16) or (to255(g * vg) shl 8) or to255(b * vg)
+            }
         }
     }
 

@@ -14,7 +14,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- top bar: mode switch, grid, settings -->
+    <!-- top bar: mode switch, photos, presets, grid, settings -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -34,8 +34,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
                 android:gravity="center"
-                android:paddingStart="16dp"
-                android:paddingEnd="16dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
                 android:text="Double"
                 android:textSize="14sp" />
             <TextView
@@ -43,8 +43,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
                 android:gravity="center"
-                android:paddingStart="16dp"
-                android:paddingEnd="16dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
                 android:text="Color"
                 android:textSize="14sp" />
         </LinearLayout>
@@ -53,32 +53,42 @@
 
         <ImageView
             android:id="@+id/btnPhotos"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_marginEnd="8dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="6dp"
             android:background="@drawable/circle_btn"
             android:contentDescription="My photos"
-            android:padding="11dp"
+            android:padding="10dp"
             android:src="@drawable/ic_photos" />
 
         <ImageView
+            android:id="@+id/btnPresets"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/circle_btn"
+            android:contentDescription="Presets"
+            android:padding="10dp"
+            android:src="@drawable/ic_presets" />
+
+        <ImageView
             android:id="@+id/btnGrid"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_marginEnd="8dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="6dp"
             android:alpha="0.55"
             android:background="@drawable/circle_btn"
             android:contentDescription="Grid"
-            android:padding="11dp"
+            android:padding="10dp"
             android:src="@drawable/ic_grid" />
 
         <ImageView
             android:id="@+id/btnSettings"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:background="@drawable/circle_btn"
             android:contentDescription="Settings"
-            android:padding="11dp"
+            android:padding="10dp"
             android:src="@drawable/ic_tune" />
     </LinearLayout>
 
@@ -120,6 +130,7 @@
         android:layout_marginEnd="12dp"
         android:layout_marginBottom="124dp"
         android:background="@drawable/panel_bg"
+        android:clickable="true"
         android:visibility="gone">
 
         <LinearLayout
@@ -135,7 +146,7 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical">
 
-                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Key color (or just tap the image)" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Key color (close this panel, then tap the image to pick)" />
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
                     <Button android:id="@+id/btnWhite" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="White" />
                     <Button android:id="@+id/btnBlack" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Black" />
@@ -197,6 +208,40 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:text="Reset settings" />
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- presets panel (hidden until the presets button is tapped) -->
+    <ScrollView
+        android:id="@+id/presetPanel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="12dp"
+        android:layout_marginBottom="124dp"
+        android:background="@drawable/panel_bg"
+        android:clickable="true"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <TextView android:id="@+id/presetModeLabel" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#DDDDDD" android:textSize="12sp" />
+            <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:scrollbars="none">
+                <LinearLayout android:id="@+id/presetRowMode" android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="horizontal" />
+            </HorizontalScrollView>
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Looks (work in both modes)" />
+            <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:scrollbars="none">
+                <LinearLayout android:id="@+id/presetRowLook" android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="horizontal" />
+            </HorizontalScrollView>
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:textColor="#DDDDDD" android:textSize="12sp" android:text="Look strength" />
+            <SeekBar android:id="@+id/seekLook" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="100" android:progress="100" />
         </LinearLayout>
     </ScrollView>
 

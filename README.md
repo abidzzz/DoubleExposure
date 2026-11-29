@@ -15,3 +15,11 @@ Tap a colour: only pixels with that hue stay in colour. Everything else turns gr
 Grid: 3x3 or golden ratio. The photos button opens the pictures taken with the app.
 
 The live preview runs on the GPU (shader in `LiveGlView.kt`). Saving redoes the same maths on the CPU at full resolution (`MainActivity.kt`); keep both in sync when changing the blend.
+
+## Presets (optional)
+Tap the presets button (two circles, top right). Presets do nothing until tapped; the defaults are unchanged. Tap anywhere outside a panel to close it.
+- Double mode: Classic, Fill the Light, Fill the Dark, Ghost, Dream, Texture.
+- Color mode: Precise Pop, Soft Pop, Wide Pop.
+- Looks (both modes): Vivid, Vivid Warm, Vivid Cool, True to Life, Clean, Bright & Airy, Soft Creamy, Golden Hour, Sunset, Warm Film, Faded Film, Matte, Old Money, Dark Academia, Moody, Cinematic, Teal Orange, Cool Blue, Mono, Noir. The Look strength slider fades a look in or out; "No look" removes it.
+
+A look is a small colour grade (brightness, contrast, saturation, warmth, fade, vignette, split tone) applied after the blend. It is written twice, in the shader (`grade`) and in `applyLook`; change both together.
